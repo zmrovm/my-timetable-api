@@ -2,6 +2,6 @@
   "name": "my-timetable-api",
   "version": "1.0.0",
   "dependencies": {
-    "comcigan-parser": "*"
+    "iconv-lite": "^0.6.3"
   }
 }
