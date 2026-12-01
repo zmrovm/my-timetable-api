@@ -1,0 +1,7 @@
+{
+  "name": "my-timetable-api",
+  "version": "1.0.0",
+  "dependencies": {
+    "comcigan-parser": "^0.3.2"
+  }
+}
