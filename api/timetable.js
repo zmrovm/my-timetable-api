@@ -24,55 +24,68 @@ module.exports = async (req, res) => {
       'Accept-Language': 'ko-KR,ko;q=0.9',
     };
 
-    // 1. 컴시간학생.kr 접속 후 내부 FRAME 주소 추출
-    let targetUrl = 'http://comci.net:4082/st';
-    try {
-      const entryRes = await fetch('http://컴시간학생.kr', { headers });
-      const entryHtml = await entryRes.text();
-      const frameMatch = entryHtml.match(/<FRAME[^>]+src=['"]([^'"]+)['"]/i);
-      if (frameMatch && frameMatch[1]) {
-        targetUrl = frameMatch[1];
-      }
-    } catch (e) {
-      // 기본 targetUrl 사용
-    }
-
-    // 2. 실제 컴시간 데이터 페이지(/st) 접속
+    // 1. 실제 컴시간 데이터 페이지(/st) 접속
+    const targetUrl = 'http://comci.net:4082/st';
     const initRes = await fetch(targetUrl, { headers });
-    const activeUrl = new URL(initRes.url);
-    const baseUrl = `${activeUrl.protocol}//${activeUrl.host}`;
+    const baseUrl = 'http://comci.net:4082';
 
     const initBuf = Buffer.from(await initRes.arrayBuffer());
-    const html = iconv.decode(initBuf, 'euc-kr');
+    let combinedScript = iconv.decode(initBuf, 'euc-kr');
 
-    // 3. 고유 숫자 패턴으로 식별 코드와 검색 경로 추출
-    const prefixMatch = html.match(/['"](\d+_)['"]/);
-    const routeMatch = html.match(/['"]\.\/(\d+\?\d+l)['"]/);
+    // 외부 자바스크립트(.js) 파일이 연결되어 있다면 함께 불러오기
+    const srcMatches = [...combinedScript.matchAll(/<script[^>]+src=['"]([^'"]+)['"]/gi)];
+    for (const m of srcMatches) {
+      const jsUrl = m[1].startsWith('http') ? m[1] : `${baseUrl}/${m[1].replace(/^\.?\//, '')}`;
+      try {
+        const jsRes = await fetch(jsUrl, { headers });
+        const jsBuf = Buffer.from(await jsRes.arrayBuffer());
+        combinedScript += '\n' + iconv.decode(jsBuf, 'euc-kr');
+      } catch (e) {
+        // 외부 스크립트 로드 실패 시 무시
+      }
+    }
+
+    // 2. 폭넓은 패턴으로 식별 코드와 검색 경로 추출
+    const prefixMatch =
+      combinedScript.match(/sc_data\s*\(\s*['"]([^'"]+)['"]/) ||
+      combinedScript.match(/['"](\d{3,8}_)['"]/);
+
+    const routeMatch =
+      combinedScript.match(/url\s*:\s*['"]\.\/([^'"]+\?[^'"]+)['"]/) ||
+      combinedScript.match(/['"]\.\/(\d+\?\d+[a-zA-Z]?)['"]/);
 
     if (!prefixMatch || !routeMatch) {
+      // 스크립트 태그 내부 텍스트만 추출하여 원인 진단
+      const scriptsOnly = [...combinedScript.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)]
+        .map((m) => m[1].trim())
+        .filter(Boolean)
+        .join(' | ');
+
       return res.status(500).json({
-        error: '실제 시간표 페이지에서 경로를 추출하지 못했습니다.',
+        error: '스크립트 내 경로 패턴을 찾지 못했습니다.',
         debug: {
-          status: initRes.status,
-          connectedUrl: initRes.url,
-          htmlPreview: html.replace(/\s+/g, ' ').slice(0, 500),
+          prefixFound: !!prefixMatch,
+          routeFound: !!routeMatch,
+          scriptPreview: (scriptsOnly || combinedScript).replace(/\s+/g, ' ').slice(0, 1500),
         },
       });
     }
 
-    const scPrefix = prefixMatch[1]; // 예: 73629_
-    const searchRoute = routeMatch[1]; // 예: 36179?17384l
-    const scriptId = searchRoute.split('?')[0]; // 예: 36179
+    const scPrefix = prefixMatch[1];
+    const searchRoute = routeMatch[1];
+    const scriptId = searchRoute.split('?')[0];
 
     // 동적 데이터 키 추출 (교사명, 과목명, 시간표)
-    const teacherKeyMatch = html.match(/성명\s*=\s*자료\.(자료\d+)/);
-    const subjectKeyMatch = html.match(/긴과목명\s*=\s*자료\.(자료\d+)/) || html.match(/과목명\s*=\s*자료\.(자료\d+)/);
-    const timeTableKeys = [...html.matchAll(/자료\.(자료\d+)\[학년\]/g)].map((m) => m[1]);
+    const teacherKeyMatch = combinedScript.match(/성명\s*=\s*자료\.(자료\d+)/);
+    const subjectKeyMatch =
+      combinedScript.match(/긴과목명\s*=\s*자료\.(자료\d+)/) ||
+      combinedScript.match(/과목명\s*=\s*자료\.(자료\d+)/);
+    const timeTableKeys = [...combinedScript.matchAll(/자료\.(자료\d+)\[학년\]/g)].map((m) => m[1]);
     const uniqueTableKeys = [...new Set(timeTableKeys)];
 
     const reqHeaders = { ...headers, Referer: targetUrl };
 
-    // 4. 학교 코드 검색
+    // 3. 학교 코드 검색
     const encodedSchool = encodeEucKr(SCHOOL_NAME);
     const searchRes = await fetch(`${baseUrl}/${searchRoute}${encodedSchool}`, { headers: reqHeaders });
     const searchText = await searchRes.text();
@@ -86,7 +99,7 @@ module.exports = async (req, res) => {
     const target = schools.find((s) => String(s[1]).includes(REGION_FILTER)) || schools[0];
     const schoolCode = target[3];
 
-    // 5. 시간표 데이터 요청
+    // 4. 시간표 데이터 요청
     const param = Buffer.from(`${scPrefix}${schoolCode}_0_1`).toString('base64');
     const dataRes = await fetch(`${baseUrl}/${scriptId}?${param}`, { headers: reqHeaders });
     const dataText = await dataRes.text();
