@@ -24,27 +24,34 @@ module.exports = async (req, res) => {
       'Accept-Language': 'ko-KR,ko;q=0.9',
     };
 
-    // 1. 컴시간학생.kr 접속을 통해 현재 활성화된 실제 서버 주소 및 포트 자동 추적
-    let initRes;
+    // 1. 컴시간학생.kr 접속 후 내부 FRAME 주소 추출
+    let targetUrl = 'http://comci.net:4082/st';
     try {
-      initRes = await fetch('http://컴시간학생.kr', { headers, redirect: 'follow' });
+      const entryRes = await fetch('http://컴시간학생.kr', { headers });
+      const entryHtml = await entryRes.text();
+      const frameMatch = entryHtml.match(/<FRAME[^>]+src=['"]([^'"]+)['"]/i);
+      if (frameMatch && frameMatch[1]) {
+        targetUrl = frameMatch[1];
+      }
     } catch (e) {
-      initRes = await fetch('http://comci.net:4082/st', { headers });
+      // 기본 targetUrl 사용
     }
 
+    // 2. 실제 컴시간 데이터 페이지(/st) 접속
+    const initRes = await fetch(targetUrl, { headers });
     const activeUrl = new URL(initRes.url);
     const baseUrl = `${activeUrl.protocol}//${activeUrl.host}`;
 
     const initBuf = Buffer.from(await initRes.arrayBuffer());
     const html = iconv.decode(initBuf, 'euc-kr');
 
-    // 2. 함수 이름과 무관하게 고유 숫자 패턴으로 식별 코드와 경로 추출
-    const prefixMatch = html.match(/['"](\d{5}_)['"]/);
-    const routeMatch = html.match(/['"]\.\/(\d{5}\?\d+l)['"]/);
+    // 3. 고유 숫자 패턴으로 식별 코드와 검색 경로 추출
+    const prefixMatch = html.match(/['"](\d+_)['"]/);
+    const routeMatch = html.match(/['"]\.\/(\d+\?\d+l)['"]/);
 
     if (!prefixMatch || !routeMatch) {
       return res.status(500).json({
-        error: '컴시간 접속 경로를 추출하지 못했습니다.',
+        error: '실제 시간표 페이지에서 경로를 추출하지 못했습니다.',
         debug: {
           status: initRes.status,
           connectedUrl: initRes.url,
@@ -63,9 +70,9 @@ module.exports = async (req, res) => {
     const timeTableKeys = [...html.matchAll(/자료\.(자료\d+)\[학년\]/g)].map((m) => m[1]);
     const uniqueTableKeys = [...new Set(timeTableKeys)];
 
-    const reqHeaders = { ...headers, Referer: `${baseUrl}/st` };
+    const reqHeaders = { ...headers, Referer: targetUrl };
 
-    // 3. 학교 코드 검색
+    // 4. 학교 코드 검색
     const encodedSchool = encodeEucKr(SCHOOL_NAME);
     const searchRes = await fetch(`${baseUrl}/${searchRoute}${encodedSchool}`, { headers: reqHeaders });
     const searchText = await searchRes.text();
@@ -79,7 +86,7 @@ module.exports = async (req, res) => {
     const target = schools.find((s) => String(s[1]).includes(REGION_FILTER)) || schools[0];
     const schoolCode = target[3];
 
-    // 4. 시간표 데이터 요청
+    // 5. 시간표 데이터 요청
     const param = Buffer.from(`${scPrefix}${schoolCode}_0_1`).toString('base64');
     const dataRes = await fetch(`${baseUrl}/${scriptId}?${param}`, { headers: reqHeaders });
     const dataText = await dataRes.text();
